@@ -36,4 +36,5 @@ public class RequestLoggingMiddleware
             correlationId,
             sw.ElapsedMilliseconds);
     }
+    
 }

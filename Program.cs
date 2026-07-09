@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using TmsApi.Data;
 using TmsApi.Entities;
 using TmsApi.Services;
+using TmsApi.Filters;
+using TmsApi.Persistence;   // <-- add this
 var builder = WebApplication.CreateBuilder(args);
 
 // ── Session 1: Authentication ──────────────────────────────────────
@@ -44,6 +46,10 @@ builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi();
 builder.Services.AddScoped<ICourseService, CourseService>();
 
+builder.Services.AddControllers(options =>
+{
+options.Filters.Add<AuditLogFilter>();
+});
 // ──────────────────────────────────────────────────────────────────
 var app = builder.Build();
 // ──────────────────────────────────────────────────────────────────
@@ -128,5 +134,11 @@ new() { StudentId = students[3].Id, CourseId = courses[1].Id, Grade = 3.9m }
 context.Enrollments.AddRange(enrollments);
 context.SaveChanges();
 }
+}
+if (app.Environment.IsDevelopment())
+{
+using var scope = app.Services.CreateScope();
+var context = scope.ServiceProvider.GetRequiredService<TmsDbContext>();
+await DataSeeder.SeedAsync(context);
 }
 app.Run();
