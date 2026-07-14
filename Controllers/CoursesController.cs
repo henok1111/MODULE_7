@@ -6,8 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using TmsApi.Dtos;
 using TmsApi.Services;
-using Tms.Api.Dtos; // So the controller can see CourseDetailDto and LinkDto
-
+using Tms.Api.Dtos; 
 namespace TmsApi.Controllers;
 
 [ApiController]

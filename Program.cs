@@ -7,7 +7,8 @@ using TmsApi.Services;
 using TmsApi.Filters;
 using TmsApi.Persistence;
 using Microsoft.Extensions.Options;
-
+using Asp.Versioning;
+using TmsApi.Middleware;
 var builder = WebApplication.CreateBuilder(args);
 
 // ── Session 1: Authentication & Database ───────────────────────────
@@ -19,7 +20,28 @@ builder.Services.AddAuthorization();
 
 builder.Services.AddScoped<IEnrollmentService, EnrollmentService>();
 builder.Services.AddScoped<ICourseService, CourseService>();
-
+builder.Services.AddOpenApi("v1", options =>
+{
+    options.ShouldInclude = description =>
+    description.GroupName == "v1";
+});
+builder.Services.AddOpenApi("v2", options =>
+{
+    options.ShouldInclude = description =>
+    description.GroupName == "v2";
+});
+builder.Services.AddApiVersioning(options =>
+{
+    options.DefaultApiVersion = new ApiVersion(1, 0);
+    options.AssumeDefaultVersionWhenUnspecified = true;
+    options.ReportApiVersions = true;
+    options.ApiVersionReader = new UrlSegmentApiVersionReader();
+})
+.AddApiExplorer(options =>
+{
+    options.GroupNameFormat = "'v'VVV";
+    options.SubstituteApiVersionInUrl = true;
+});
 // Merged the duplicate AddDbContext setups safely into one definition
 builder.Services.AddDbContext<TmsDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("TmsDatabase"))
@@ -62,11 +84,18 @@ app.UseMiddleware<RequestLoggingMiddleware>();
 // ── Session 3: Environment toggle (OpenAPI & Scalar are mapped ONCE here) ──
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi(); 
+    app.MapOpenApi();
     app.MapScalarApiReference(options =>
-    {
-        options.WithOpenApiRoutePattern("/openapi/{documentName}.json");
-    });
+ {
+     options.WithTitle("TMS API Reference")
+    .WithTheme(ScalarTheme.DeepSpace)
+    .WithDefaultHttpClient(ScalarTarget.CSharp,
+    ScalarClient.HttpClient);
+     // Tell Scalar to pull both documents into its sidebar dropdown
+     options
+    .AddDocument("v1", "API Version 1.0")
+    .AddDocument("v2", "API Version 2.0");
+ });
 }
 else
 {
@@ -78,6 +107,7 @@ app.UseHttpsRedirection();
 app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<V1DeprecationMiddleware>();
 
 // ── Session 3: Wire all controllers ───────────────────────────────
 app.MapControllers();
@@ -85,8 +115,8 @@ app.MapControllers();
 // ── Session 1: Protected minimal API route ─────────────────────────
 app.MapGet("/api/assessments/results", () => Results.Ok(new
 {
-    courseCode  = "CS-101",
-    studentId   = "S-001",
+    courseCode = "CS-101",
+    studentId = "S-001",
     letterGrade = "A"
 }))
 .RequireAuthorization();
@@ -109,7 +139,7 @@ using (var scope = app.Services.CreateScope())
 {
     var context = scope.ServiceProvider.GetRequiredService<TmsDbContext>();
     context.Database.Migrate(); // Applies any pending migrations; keeps migration history intact
-    
+
     if (!context.Students.Any())
     {
         var students = new List<Student>
@@ -121,7 +151,7 @@ using (var scope = app.Services.CreateScope())
             new() { RegistrationNumber = "TMS-2026-0005", Name = "EvanWright", GPA = 2.5m, IsActive = true }
         };
         context.Students.AddRange(students);
-        
+
         var courses = new List<Course>
         {
             new() { Code = "CS-101", Title = "Introduction to ComputerScience", MaxCapacity = 30 },
@@ -130,7 +160,7 @@ using (var scope = app.Services.CreateScope())
         };
         context.Courses.AddRange(courses);
         context.SaveChanges();
-        
+
         var enrollments = new List<Enrollment>
         {
             new() { StudentId = students[0].Id, CourseId = courses[0].Id, Grade = 4.0m },
