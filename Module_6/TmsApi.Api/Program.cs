@@ -10,16 +10,17 @@ using TmsApi.Application.Interfaces;
 using TmsApi.Application.Enrollments.Commands;
 using TmsApi.Infrastructure.Persistence;
 using TmsApi.Infrastructure.Services;
-
-// ── FIXED NAMESPACES ──────────────────────────────────────────────
-// 1. If your behaviors are directly inside Common, or using a flat namespace:
-// 2. Ensuring the API's global namespace captures your local middleware/exception handlers:
+using System.Threading.RateLimiting;
+using TmsApi.Api.RateLimiting;
 using TmsApi.Middleware;
 using TmsApi.Application.Behaviors;
 using TmsApi.Api.ExceptionHandlers;
+using Microsoft.Extensions.Caching.Hybrid;
+using Microsoft.AspNetCore.RateLimiting;
 
+using Microsoft.AspNetCore.Mvc;
 var builder = WebApplication.CreateBuilder(args);
-
+builder.Services.AddHealthChecks();
 // ── Authentication & Authorization ───────────────────────────────
 builder.Services
     .AddAuthentication("Training")
@@ -28,19 +29,95 @@ builder.Services
 builder.Services.AddAuthorization();
 
 // ── Application Core Services (MediatR & FluentValidation) ────────
-builder.Services.AddMediatR(cfg => 
+builder.Services.AddMediatR(cfg =>
     cfg.RegisterServicesFromAssembly(typeof(EnrollStudentHandler).Assembly));
+
+builder.Services.AddHybridCache(options =>
+{
+    options.DefaultEntryOptions = new HybridCacheEntryOptions
+    {
+        Expiration = TimeSpan.FromMinutes(10),
+        LocalCacheExpiration = TimeSpan.FromMinutes(2)
+    };
+});
 
 builder.Services.AddValidatorsFromAssembly(typeof(EnrollStudentValidator).Assembly);
 
 builder.Services.AddTransient(typeof(IPipelineBehavior<,>), typeof(LoggingBehavior<,>));
 builder.Services.AddTransient(typeof(IPipelineBehavior<,>), typeof(ValidationBehavior<,>));
+builder.Services.AddRateLimiter(options =>
+{
+    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+    {
+        var (partitionKey, tier) = ApiKeyResolver.Resolve(httpContext);
 
+        TokenBucketRateLimiterOptions CreateTokenOptions(int tokenLimit, int tokensPerPeriod) => new()
+        {
+            TokenLimit = tokenLimit,
+            TokensPerPeriod = tokensPerPeriod,
+            ReplenishmentPeriod = TimeSpan.FromSeconds(10),
+            QueueLimit = 0,
+            AutoReplenishment = true
+        };
+
+        return tier switch
+        {
+            ApiKeyTier.Paid => RateLimitPartition.GetTokenBucketLimiter(
+                $"paid:{partitionKey}", 
+                _ => CreateTokenOptions(200, 100)),
+
+            ApiKeyTier.Free => RateLimitPartition.GetTokenBucketLimiter(
+                $"free:{partitionKey}", 
+                _ => CreateTokenOptions(30, 10)),
+
+            _ => RateLimitPartition.GetTokenBucketLimiter(
+                $"anon:{partitionKey}", 
+                _ => CreateTokenOptions(10, 5))
+        };
+    });
+
+    options.AddConcurrencyLimiter("transcripts", opt =>
+    {
+        opt.PermitLimit = 5;
+        opt.QueueLimit = 20;
+        opt.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+    });
+
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, ct) =>
+    {
+        var retryAfter = "10";
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var ts))
+            retryAfter = ((int)ts.TotalSeconds).ToString();
+
+        context.HttpContext.Response.Headers.RetryAfter = retryAfter;
+        context.HttpContext.Response.ContentType = "application/problem+json";
+        
+        await context.HttpContext.Response.WriteAsJsonAsync(new ProblemDetails
+        {
+            Title = "Rate limit exceeded",
+            Detail = $"Too many requests. Retry after {retryAfter} seconds.",
+            Status = StatusCodes.Status429TooManyRequests,
+            Type = "https://tms.local/errors/rate_limit_exceeded"
+        }, ct);
+    };
+});
+// Inside Program.cs
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddTokenBucketLimiter("search", opt =>
+    {
+        opt.TokenLimit = 10;
+        opt.TokensPerPeriod = 5;
+        opt.ReplenishmentPeriod = TimeSpan.FromSeconds(10);
+        opt.QueueLimit = 2;
+    });
+});
 // ── Domain & Infrastructure Services ──────────────────────────────
 builder.Services.AddScoped<IEnrollmentService, EnrollmentService>();
 builder.Services.AddScoped<ICourseService, CourseService>();
 builder.Services.AddSingleton<EnrollmentWorker>();
-
+builder.Services.AddScoped<ICachedCourseService, CachedCourseService>();
 builder.Services.AddDbContext<TmsDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("TmsDatabase"))
            .LogTo(Console.WriteLine, LogLevel.Information)
@@ -99,22 +176,23 @@ if (app.Environment.IsDevelopment())
         options.WithTitle("TMS API Reference")
                .WithTheme(ScalarTheme.DeepSpace)
                .WithDefaultHttpClient(ScalarTarget.CSharp, ScalarClient.HttpClient);
-        
+
         options.AddDocument("v1", "API Version 1.0")
                .AddDocument("v2", "API Version 2.0");
     });
 }
 
 // Exception handlers are evaluated from top to bottom
-app.UseExceptionHandler(); 
+app.UseExceptionHandler();
 app.UseMiddleware<RequestLoggingMiddleware>();
 app.UseStatusCodePages();
 app.UseHttpsRedirection();
 app.UseRouting();
-
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
-
+app.MapHealthChecks("/health/live").DisableRateLimiting();
+app.MapHealthChecks("/health/ready").DisableRateLimiting();
 app.UseMiddleware<V1DeprecationMiddleware>();
 
 // ── Endpoints & Routing ───────────────────────────────────────────
@@ -176,5 +254,4 @@ using (var scope = app.Services.CreateScope())
         context.SaveChanges();
     }
 }
-
 app.Run();

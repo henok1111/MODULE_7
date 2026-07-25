@@ -1,63 +1,45 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-namespace TmsApi.Controllers.V2;
+using Microsoft.AspNetCore.Routing;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using TmsApi.Application.DTOs;
+using TmsApi.Application.Interfaces;
+using TmsApi.Infrastructure.Services;
 using TmsApi.Infrastructure.Persistence;
 using TmsApi.Data;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+namespace TmsApi.Controllers.V2;
+
 [ApiController]
 [Route("api/v{version:apiVersion}/courses")]
 [ApiVersion("2.0")]
-public class CoursesController(TmsDbContext context) : ControllerBase
+public class CoursesController(ICachedCourseService cachedCourseService) : ControllerBase
 {
     [HttpGet]
+    [ProducesResponseType(typeof(PagedResponse<CourseResponseDto>), StatusCodes.Status200OK)]
+    [EndpointSummary("List courses with pagination")]
+    [EndpointDescription("Returns a paginated, optionally filtered list of TMS courses. PageSize is capped at 50.")]
     public async Task<IActionResult> GetCourses(
-    [FromQuery] int page = 1,
-    [FromQuery] int pageSize = 20,
-    CancellationToken ct = default)
+    [FromQuery] PagedRequest request,
+    CancellationToken ct)
     {
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 50);
-        var baseQuery = context.Courses.AsNoTracking();
-        var totalCount = await baseQuery.CountAsync(ct);
-        var rows = await baseQuery
-        .OrderBy(c => c.Title)
-        .Skip((page - 1) * pageSize)
-        .Take(pageSize)
-        .Select(c => new
-        {
-            c.Id,
-            c.Title,
-            c.Code,
-            c.MaxCapacity,
-            EnrollmentCount = c.Enrollments.Count
-        })
-        .ToListAsync(ct);
-        var totalPages = (int)Math.Ceiling(totalCount / (double)pageSize);
-        var hasNext = page < totalPages;
-        var hasPrevious = page > 1;
-        return Ok(new
-        {
-            data = rows,
-            meta = new
-            {
-                totalCount,
-                page,
-                pageSize,
-                totalPages,
-                hasNext,
-                hasPrevious
-            },
-            links = new
-            {
-                self = $"/api/v2/courses?page={page}&pageSize={pageSize}",
-
-                next = hasNext ? $"/api/v2/courses?page={page + 1}&pageSize={pageSize}"
-        : (string?)null,
-                prev = hasPrevious ? $"/api/v2/courses?page={page - 1}&pageSize={pageSize}"
-        : (string?)null,
-                enroll = "/api/v2/enrollments"
-
-            }
-        });
+        var result = await cachedCourseService.GetAllCoursesAsync(ct);
+        return Ok(result);
     }
+
+
+[ApiController]
+[Route("api/v2/transcripts")]
+public class TranscriptsController : ControllerBase
+{
+[HttpPost]
+[EnableRateLimiting("transcripts")]
+public IActionResult RequestTranscript([FromBody] object? _)
+{
+// Stub: Exercise 5 swaps this for enqueue + 202 + Location.
+return Ok();
+}}
 }
